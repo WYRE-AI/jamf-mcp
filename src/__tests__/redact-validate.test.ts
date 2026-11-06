@@ -3,7 +3,7 @@ import { path } from '../client.js';
 import { REDACTED, redactText, redactValue, renderSafe, truncate } from '../redact.js';
 import { ArgumentError } from '../types.js';
 import { assertSafePathSegment, buildRsql, idList, requiredId, rsqlQuote, sortList } from '../validate.js';
-import { FAKE_CLIENT_SECRET } from './helpers.js';
+import { FAKE_CLIENT_SECRET, FAKE_JWT } from './helpers.js';
 
 describe('redaction', () => {
   it('redacts string values under sensitive keys and keeps status booleans', () => {
@@ -26,13 +26,13 @@ describe('redaction', () => {
 
   it('redacts recovery-key, bearer, JWT and XML secret patterns in free text', () => {
     const text = redactText(
-      'key ABCD-EFGH-IJKL-MNOP-QRST-UVWX auth Bearer abc.def.ghi <password>p@ss</password> eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2Q'
+      `key ABCD-EFGH-IJKL-MNOP-QRST-UVWX auth Bearer abc.def.ghi <password>p@ss</password> ${FAKE_JWT}`
     );
     expect(text).not.toContain('ABCD-EFGH');
     expect(text).not.toContain('abc.def.ghi');
     expect(text).not.toContain('p@ss');
     expect(text).toContain(`<password>${REDACTED}</password>`);
-    expect(text).not.toContain('eyJhbGciOiJIUzI1');
+    expect(text).not.toContain(FAKE_JWT);
   });
 
   it('removes known secrets verbatim', () => {

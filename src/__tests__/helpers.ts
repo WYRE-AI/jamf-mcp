@@ -12,6 +12,7 @@ export const FAKE_CLIENT_SECRET = 'test-client-secret-not-real-9f8e7d';
 export const FAKE_TOKEN = 'test-access-token-1';
 export const FAKE_TOKEN_2 = 'test-access-token-2';
 export const FAKE_S2S_SECRET = 'test-s2s-7Hq2Lw9Zr4Kx8Mv3Nb6Pc1Td5Fg0Yj';
+export const FAKE_JWT = 'eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2Q';
 
 export const CREDS: JamfCredentials = { baseUrl: FAKE_BASE_URL, clientId: FAKE_CLIENT_ID, clientSecret: FAKE_CLIENT_SECRET };
 
