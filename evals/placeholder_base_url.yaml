@@ -1,0 +1,15 @@
+name: a placeholder JAMF_BASE_URL returns is_error in stdio without calling out
+server:
+  command: node
+  args: [dist/index.js]
+  env:
+    JAMF_BASE_URL: https://yourServer.jamfcloud.com
+    JAMF_CLIENT_ID: eval-client-id
+    JAMF_CLIENT_SECRET: eval-client-secret-placeholder
+assert:
+  tool: jamf_list_sites
+  args: {}
+  expect:
+    is_error: true
+    contains: ["placeholder"]
+timeout: 30s
