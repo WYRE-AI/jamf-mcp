@@ -40,7 +40,7 @@
         },
         {
           "name": "JAMF_TOOL_TIERS",
-          "description": "Comma-separated tool tiers: read, write, admin. Default read,write. admin (wipe/lock/delete/API roles) must be listed explicitly.",
+          "description": "Comma-separated tool tiers: read, write, admin. Default read,write. admin (wipe/lock/delete/API roles) must be listed explicitly. The X-Conduit-Tool-Tiers request header can only narrow this set.",
           "isRequired": false,
           "default": "read,write",
           "format": "string"
