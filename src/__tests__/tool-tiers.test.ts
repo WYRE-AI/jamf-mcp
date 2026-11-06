@@ -4,6 +4,9 @@ import { DEFAULT_TIERS, parseToolTiers } from '../config.js';
 import { ALL_TOOL_DEFS, buildToolset, pickDeclaredArgs } from '../tools/index.js';
 import { CREDS, mockJamf, textOf } from './helpers.js';
 
+/** Admin-tier tools that send nothing and hand the action to a human operator in the Jamf Pro console. */
+const OUT_OF_BAND_ADMIN = new Set(['jamf_prepare_computer_lock']);
+
 const count = (tier: string) => ALL_TOOL_DEFS.filter((d) => d.tier === tier).length;
 
 afterEach(() => {
@@ -57,12 +60,27 @@ describe('tool tiers', () => {
     expect(new Set(names).size).toBe(names.length);
     for (const d of ALL_TOOL_DEFS) {
       expect(d.tool.name).toMatch(/^jamf_[a-z_]+$/);
+      if (OUT_OF_BAND_ADMIN.has(d.tool.name)) {
+        expect(d.tier).toBe('admin');
+        expect(d.tool.annotations?.readOnlyHint).toBe(true);
+        continue;
+      }
       if (d.tier === 'read') expect(d.tool.annotations?.readOnlyHint).toBe(true);
       else expect(d.tool.annotations?.readOnlyHint).toBe(false);
       if (d.tier === 'admin') {
         expect(d.tool.annotations?.destructiveHint).toBe(true);
         expect(d.tool.description).toMatch(/^⚠ (DESTRUCTIVE|HIGH-IMPACT)/);
         expect(d.tool.inputSchema.required).toContain('confirm');
+      }
+    }
+  });
+
+  it('no tool accepts a PIN or passcode from the model', () => {
+    for (const d of ALL_TOOL_DEFS) {
+      const props = (d.tool.inputSchema.properties ?? {}) as Record<string, { pattern?: string }>;
+      for (const [key, schema] of Object.entries(props)) {
+        expect(key, d.tool.name).not.toMatch(/pin|passcode|password/i);
+        expect(schema.pattern ?? '', `${d.tool.name}.${key}`).not.toMatch(/\{6\}/);
       }
     }
   });

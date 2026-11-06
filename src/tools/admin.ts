@@ -1,12 +1,12 @@
 /**
  * Admin tier: irreversible device actions, record deletion, and access
  * (API role) changes. Hidden unless JAMF_TOOL_TIERS includes `admin`, and
- * every call additionally requires `confirm: true`.
+ * every state-changing call additionally requires `confirm: true`.
  *
  * Deliberately not exposed: minting API client credentials
  * (POST /v1/api-integrations/{id}/client-credentials), which would put a new
  * long-lived secret into model context; and viewing FileVault/recovery lock
- * secrets.
+ * secrets. No tool takes a lock or firmware PIN as an argument.
  */
 import { jamfRequest, path } from '../client.js';
 import type { JamfCredentials } from '../types.js';
@@ -17,8 +17,6 @@ import { CONFIRM_PROP, FILTER_PROP, idProp, PAGING_PROPS, pagingQuery, SORT_PROP
 import type { ToolArgs, ToolDef } from './types.js';
 
 const CONFIRM_SUFFIX = ' Confirm with the user before invoking; requires "confirm": true.';
-
-const PIN = /^[0-9]{6}$/;
 
 const MESSAGE_PROPS = {
   message: { type: 'string', maxLength: 255, description: 'Message shown on the locked screen.' },
@@ -63,52 +61,58 @@ function lockMessage(args: ToolArgs): Record<string, string> {
   return out;
 }
 
-const lockComputer = admin(
-  {
-    name: 'jamf_lock_computer',
+function computerConsoleUrl(creds: JamfCredentials, id: string): string {
+  return `${creds.baseUrl}/computers.html?id=${encodeURIComponent(id)}&o=r`;
+}
+
+/**
+ * A Mac Device Lock is only reversible with its 6-digit PIN, so the PIN must
+ * be chosen and recorded by a human operator, never by the model (a
+ * model-chosen PIN lives in the transcript, and `confirm: true` is not proof
+ * that a human approved anything). This tool sends nothing: it verifies the
+ * target and hands back an out-of-band operator link to Jamf Pro, where the
+ * operator sets the PIN and sends the lock under their own Jamf login.
+ */
+const prepareComputerLock: ToolDef = {
+  tier: 'admin',
+  tool: {
+    name: 'jamf_prepare_computer_lock',
     description:
-      '⚠ DESTRUCTIVE. Send an MDM Device Lock to a Mac. The Mac restarts to a lock screen and can only be unlocked with the 6-digit PIN you set here.' +
-      CONFIRM_SUFFIX,
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-    inputSchema: {
-      type: 'object',
-      properties: {
-        id: idProp('Computer id.'),
-        pin: { type: 'string', pattern: '^[0-9]{6}$', description: '6-digit unlock PIN. Record it securely; it is not returned.' },
-        ...MESSAGE_PROPS,
-      },
-      required: ['id', 'pin'],
-    },
+      'Prepare an MDM Device Lock for a Mac without sending it. Mac locks need a 6-digit unlock PIN, which a human operator must set in Jamf Pro; this server never accepts or generates one. Returns the computer and a Jamf Pro console link plus steps for the operator to send the lock (Management > Lock Computer). Give the link to the user; do not claim the Mac is locked.',
+    annotations: { readOnlyHint: true, openWorldHint: true },
+    inputSchema: { type: 'object', properties: { id: idProp('Computer id.') }, required: ['id'] },
   },
-  async (args, creds) => {
+  handler: async (args, creds) => {
     const id = requiredId(args, 'id');
-    const pin = requiredString(args, 'pin', { max: 6, pattern: PIN });
     const general = await getComputerGeneral(creds, id);
-    await sendDeviceLock(creds, general.managementId, { pin, ...lockMessage(args) });
-    return { queued: true, command: 'DEVICE_LOCK', computerId: id, name: general.name };
-  }
-);
+    return {
+      sent: false,
+      command: 'DEVICE_LOCK',
+      computerId: id,
+      name: general.name,
+      operatorUrl: computerConsoleUrl(creds, id),
+      operatorSteps: [
+        'Open the link and sign in to Jamf Pro with your own operator account.',
+        'Go to Management > Management Commands > Lock Computer.',
+        'Choose a 6-digit PIN, record it in your password manager or ticket, and send the command.',
+        'Do not paste the PIN into this chat.',
+      ],
+    };
+  },
+};
 
 const wipeComputer = admin(
   {
     name: 'jamf_wipe_computer',
     description:
-      '⚠ DESTRUCTIVE. Erase a Mac (MDM EraseDevice). All data on the device is permanently destroyed. Intel Macs without T2 need a 6-digit PIN to unlock firmware afterward.' +
+      '⚠ DESTRUCTIVE. Erase a Mac (MDM EraseDevice). All data on the device is permanently destroyed. Intel Macs without a T2 chip need a firmware PIN, which this tool does not accept: for those, have an operator send Erase Computer from the Jamf Pro console (use jamf_prepare_computer_lock for the link).' +
       CONFIRM_SUFFIX,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-    inputSchema: {
-      type: 'object',
-      properties: {
-        id: idProp('Computer id.'),
-        pin: { type: 'string', pattern: '^[0-9]{6}$', description: 'Optional 6-digit firmware PIN (older Intel Macs only).' },
-      },
-      required: ['id'],
-    },
+    inputSchema: { type: 'object', properties: { id: idProp('Computer id.') }, required: ['id'] },
   },
   async (args, creds) => {
     const id = requiredId(args, 'id');
-    const pin = optionalString(args, 'pin', { max: 6, pattern: PIN });
-    await jamfRequest(creds, { method: 'POST', path: path`/api/v4/computers-inventory/${id}/erase`, json: pin ? { pin } : {} });
+    await jamfRequest(creds, { method: 'POST', path: path`/api/v4/computers-inventory/${id}/erase`, json: {} });
     return { queued: true, command: 'ERASE_DEVICE', computerId: id };
   }
 );
@@ -306,7 +310,7 @@ const deleteApiRole = admin(
 );
 
 export const ADMIN_TOOLS: ToolDef[] = [
-  lockComputer,
+  prepareComputerLock,
   wipeComputer,
   unmanageComputer,
   deleteComputer,

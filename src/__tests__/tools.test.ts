@@ -202,29 +202,27 @@ describe('patch_device write tools', () => {
 });
 
 describe('admin tools (when enabled)', () => {
-  it('jamf_lock_computer resolves managementId then sends DEVICE_LOCK', async () => {
-    const jamf = mockJamf([
-      route('GET', '/api/v4/computers-inventory/5', () => jsonResponse({ id: '5', general: { name: 'MBP', managementId: 'mgmt-5' } })),
-      route('POST', '/api/v2/mdm/commands', () => jsonResponse([{ id: 'c1' }], 201)),
-    ]);
-    const { res, text } = await call('jamf_lock_computer', { id: '5', pin: '123456', message: 'Call IT', confirm: true });
-    expect(res.isError).toBeFalsy();
-    expect(text).not.toContain('123456');
-    expect(JSON.parse(jamf.apiCalls()[1].body!)).toEqual({
-      clientData: [{ managementId: 'mgmt-5' }],
-      commandData: { commandType: 'DEVICE_LOCK', pin: '123456', message: 'Call IT' },
-    });
-  });
-
-  it('jamf_lock_computer requires a 6-digit PIN', async () => {
+  it('there is no model-callable Mac lock that takes a PIN', async () => {
     const jamf = mockJamf();
-    expect((await call('jamf_lock_computer', { id: '5', pin: '12', confirm: true })).res.isError).toBe(true);
+    const { res } = await call('jamf_lock_computer', { id: '5', pin: '123456', confirm: true });
+    expect(res.isError).toBe(true);
     expect(jamf.calls).toHaveLength(0);
   });
 
-  it('jamf_wipe_computer calls the v4 erase endpoint', async () => {
+  it('jamf_prepare_computer_lock sends no MDM command and returns an operator link', async () => {
+    const jamf = mockJamf([
+      route('GET', '/api/v4/computers-inventory/5', () => jsonResponse({ id: '5', general: { name: 'MBP', managementId: 'mgmt-5' } })),
+    ]);
+    const { res, json, text } = await call('jamf_prepare_computer_lock', { id: '5', pin: '123456', confirm: true });
+    expect(res.isError).toBeFalsy();
+    expect(json()).toMatchObject({ sent: false, computerId: '5', name: 'MBP', operatorUrl: `${CREDS.baseUrl}/computers.html?id=5&o=r` });
+    expect(text).not.toContain('123456');
+    expect(jamf.apiCalls().map((c) => `${c.method} ${c.url.pathname}`)).toEqual(['GET /api/v4/computers-inventory/5']);
+  });
+
+  it('jamf_wipe_computer calls the v4 erase endpoint and never forwards a PIN', async () => {
     const jamf = mockJamf([route('POST', '/api/v4/computers-inventory/5/erase', () => jsonResponse({}, 201))]);
-    await call('jamf_wipe_computer', { id: '5', confirm: true });
+    await call('jamf_wipe_computer', { id: '5', pin: '123456', confirm: true });
     expect(JSON.parse(jamf.apiCalls()[0].body!)).toEqual({});
   });
 
