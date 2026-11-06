@@ -3,7 +3,10 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetTokenCache } from '../auth.js';
+import { resolveCredentials } from '../client.js';
+import { isGatewayMode, resetGatewayLock } from '../config.js';
 import { resolveHttpConfig, s2sSecretProblem, startHttpServer, StartupError, type HttpConfig } from '../http.js';
+import { resetToolsets } from '../tools/index.js';
 import { CREDS, FAKE_CLIENT_SECRET, FAKE_S2S_SECRET, jsonResponse, route } from './helpers.js';
 
 const ENV_KEYS = [
@@ -16,6 +19,7 @@ const ENV_KEYS = [
   'JAMF_BASE_URL',
   'JAMF_CLIENT_ID',
   'JAMF_CLIENT_SECRET',
+  'JAMF_ALLOW_PRIVATE_BASE_URL',
 ];
 const saved = new Map(ENV_KEYS.map((k) => [k, process.env[k]]));
 const servers: Server[] = [];
@@ -27,6 +31,7 @@ beforeEach(() => {
 afterEach(async () => {
   vi.unstubAllGlobals();
   resetTokenCache();
+  resetGatewayLock();
   await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r))));
 });
 afterAll(() => {
@@ -135,6 +140,27 @@ describe('resolveHttpConfig (startup fails closed)', () => {
     expect(() => resolveHttpConfig({ CONDUIT_S2S_SECRET: FAKE_S2S_SECRET, AUTH_MODE: 'gatway' })).toThrow(/AUTH_MODE/);
   });
 
+  it.each([' gateway', 'gateway ', '\tgateway\n', 'GATEWAY', ' Gateway '])(
+    'padded/cased AUTH_MODE %j is gateway at startup AND per request (no env fallback)',
+    (raw) => {
+      expect(resolveHttpConfig({ CONDUIT_S2S_SECRET: FAKE_S2S_SECRET, AUTH_MODE: raw }).authMode).toBe('gateway');
+      process.env.AUTH_MODE = raw;
+      process.env.JAMF_BASE_URL = 'https://env-tenant.jamfcloud.com';
+      process.env.JAMF_CLIENT_ID = 'env-id';
+      process.env.JAMF_CLIENT_SECRET = 'env-secret-should-not-be-used';
+      expect(isGatewayMode()).toBe(true);
+      expect(() => resolveCredentials()).toThrow(/Gateway mode requires/);
+    }
+  );
+
+  it('an unparseable AUTH_MODE at request time fails closed (treated as gateway)', () => {
+    process.env.AUTH_MODE = 'gatway';
+    process.env.JAMF_BASE_URL = 'https://env-tenant.jamfcloud.com';
+    process.env.JAMF_CLIENT_ID = 'env-id';
+    process.env.JAMF_CLIENT_SECRET = 'env-secret-should-not-be-used';
+    expect(() => resolveCredentials()).toThrow(/Gateway mode requires/);
+  });
+
   it('parses MCP_ALLOWED_HOSTS', () => {
     const c = resolveHttpConfig({ CONDUIT_S2S_SECRET: FAKE_S2S_SECRET, AUTH_MODE: 'gateway', MCP_ALLOWED_HOSTS: 'Jamf-MCP.internal, localhost:8080' });
     expect([...(c.allowedHosts ?? [])]).toEqual(['jamf-mcp.internal', 'localhost:8080']);
@@ -222,6 +248,84 @@ describe('HTTP transport', () => {
     expect(jamfCalls).toEqual(['POST /api/oauth/token', 'GET /api/v1/sites']);
     const jamfUrls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => !u.startsWith('http://127.0.0.1'));
     expect(jamfUrls.every((u) => u.startsWith(CREDS.baseUrl))).toBe(true);
+  });
+
+  it('starting in gateway mode locks the process out of env credentials even if AUTH_MODE later changes', async () => {
+    await listen();
+    process.env.JAMF_BASE_URL = 'https://env-tenant.jamfcloud.com';
+    process.env.JAMF_CLIENT_ID = 'env-id';
+    process.env.JAMF_CLIENT_SECRET = 'env-secret-should-not-be-used';
+    expect(() => resolveCredentials()).toThrow(/Gateway mode requires/);
+  });
+
+  describe('X-Conduit-Tool-Tiers (reduce-only)', () => {
+    afterEach(() => {
+      delete process.env.JAMF_TOOL_TIERS;
+      resetToolsets();
+    });
+
+    async function listWith(port: number, extra: Record<string, string>): Promise<string[]> {
+      const res = await post(port, listTools, { ...gatewayHeaders, 'x-gateway-s2s': mint(FAKE_S2S_SECRET), ...extra });
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { result: { tools: Array<{ name: string }> } }).result.tools.map((t) => t.name);
+    }
+
+    async function callWith(port: number, name: string, extra: Record<string, string>) {
+      const body = JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: { id: '1', confirm: true } } });
+      const res = await post(port, body, { ...gatewayHeaders, 'x-gateway-s2s': mint(FAKE_S2S_SECRET), ...extra });
+      return ((await res.json()) as { result: { content: Array<{ text: string }>; isError?: boolean } }).result;
+    }
+
+    it('narrows tools/list and dispatch to the intersection', async () => {
+      process.env.JAMF_TOOL_TIERS = 'read,write';
+      resetToolsets();
+      const jamfCalls = stubJamfOnly([]);
+      const port = await listen();
+      expect(await listWith(port, {})).toHaveLength(32);
+      const readOnly = await listWith(port, { 'x-conduit-tool-tiers': 'read' });
+      expect(readOnly).toHaveLength(21);
+      expect(readOnly).not.toContain('jamf_assign_computer');
+      const denied = await callWith(port, 'jamf_redeploy_management_framework', { 'x-conduit-tool-tiers': 'read' });
+      expect(denied.isError).toBe(true);
+      expect(denied.content[0].text).toBe('Error: Unknown tool: jamf_redeploy_management_framework');
+      expect(jamfCalls).toEqual([]);
+    });
+
+    it('cannot raise tiers above JAMF_TOOL_TIERS', async () => {
+      process.env.JAMF_TOOL_TIERS = 'read';
+      resetToolsets();
+      const jamfCalls = stubJamfOnly([]);
+      const port = await listen();
+      for (const header of ['read,write,admin', 'admin', 'write', 'READ, ADMIN', 'read,admin,root']) {
+        const names = await listWith(port, { 'x-conduit-tool-tiers': header });
+        expect(names.length, header).toBeLessThanOrEqual(21);
+        expect(names.some((n) => /wipe|delete|assign/.test(n)), header).toBe(false);
+      }
+      const denied = await callWith(port, 'jamf_wipe_computer', { 'x-conduit-tool-tiers': 'read,write,admin' });
+      expect(denied.isError).toBe(true);
+      expect(denied.content[0].text).toMatch(/Unknown tool/);
+      expect(jamfCalls).toEqual([]);
+    });
+
+    it('admin configured but header omits it: admin tools are hidden and uncallable', async () => {
+      process.env.JAMF_TOOL_TIERS = 'read,write,admin';
+      resetToolsets();
+      const jamfCalls = stubJamfOnly([]);
+      const port = await listen();
+      expect(await listWith(port, {})).toHaveLength(45);
+      expect(await listWith(port, { 'x-conduit-tool-tiers': 'read,write' })).toHaveLength(32);
+      const denied = await callWith(port, 'jamf_delete_computer', { 'x-conduit-tool-tiers': 'read,write' });
+      expect(denied.isError).toBe(true);
+      expect(jamfCalls).toEqual([]);
+    });
+
+    it('a present header naming nothing valid (or empty) exposes no tools', async () => {
+      process.env.JAMF_TOOL_TIERS = 'read,write';
+      resetToolsets();
+      const port = await listen();
+      expect(await listWith(port, { 'x-conduit-tool-tiers': '' })).toEqual([]);
+      expect(await listWith(port, { 'x-conduit-tool-tiers': 'superuser' })).toEqual([]);
+    });
   });
 
   it('rejects non-POST methods on the stateless endpoint', async () => {

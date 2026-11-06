@@ -2,10 +2,10 @@ import { createServer as createHttpServer, type IncomingMessage, type Server, ty
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { normalizeBaseUrl } from './base-url.js';
 import { runWithCredentials } from './client.js';
-import { MAX_BODY_BYTES } from './config.js';
+import { lockGatewayMode, MAX_BODY_BYTES, narrowTiers, parseAuthMode, TOOL_TIERS_HEADER, type AuthMode } from './config.js';
 import { verifyS2sHeader, S2S_HEADER } from './s2s-verify.js';
 import { createServer } from './server.js';
-import { getDefaultToolset } from './tools/index.js';
+import { getDefaultToolset, toolsetForTiers } from './tools/index.js';
 import type { JamfCredentials } from './types.js';
 import { UnsafeBaseUrlError } from './types.js';
 import { logger } from './utils/logger.js';
@@ -16,8 +16,10 @@ import { logger } from './utils/logger.js';
  *   known placeholder, not a repeated pattern) unless MCP_ALLOW_INSECURE_DEV=1,
  *   which binds 127.0.0.1 only;
  * - AUTH_MODE=gateway takes credentials only from per-request X-Jamf-* headers
- *   and never falls back to the process environment;
- * - AUTH_MODE=env refuses to start with missing or placeholder JAMF_* values.
+ *   and never falls back to the process environment (the process is locked
+ *   to gateway mode once the server starts);
+ * - AUTH_MODE=env refuses to start with missing or placeholder JAMF_* values;
+ * - X-Conduit-Tool-Tiers can only narrow JAMF_TOOL_TIERS for one request.
  */
 
 const LOOPBACK_HOST = '127.0.0.1';
@@ -40,7 +42,7 @@ const KNOWN_PLACEHOLDER_SECRETS = new Set([
 
 export class StartupError extends Error {}
 
-export type AuthMode = 'gateway' | 'env';
+export type { AuthMode };
 
 export interface HttpConfig {
   s2sSecret: string;
@@ -75,11 +77,12 @@ function parseAllowedHosts(raw: string | undefined): ReadonlySet<string> | null 
 
 /** Validates the environment for the HTTP transport. Throws StartupError; never logs the secret. */
 export function resolveHttpConfig(env: NodeJS.ProcessEnv = process.env): HttpConfig {
-  const rawMode = (env.AUTH_MODE ?? 'env').trim() || 'env';
-  if (rawMode !== 'gateway' && rawMode !== 'env') {
-    throw new StartupError(`AUTH_MODE must be "gateway" or "env" (got "${rawMode}").`);
+  let authMode: AuthMode;
+  try {
+    authMode = parseAuthMode(env.AUTH_MODE);
+  } catch (err) {
+    throw new StartupError((err as Error).message);
   }
-  const authMode: AuthMode = rawMode;
 
   const port = Number.parseInt(env.MCP_HTTP_PORT || '8080', 10);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new StartupError('MCP_HTTP_PORT must be a valid TCP port.');
@@ -180,7 +183,15 @@ function gatewayCredentials(req: IncomingMessage): { creds?: JamfCredentials; st
   }
 }
 
+/** Raw tier header if present (even empty, which narrows to no tools); undefined if absent. */
+function tierHeader(req: IncomingMessage): string | undefined {
+  const raw = req.headers[TOOL_TIERS_HEADER];
+  if (raw === undefined) return undefined;
+  return Array.isArray(raw) ? raw.join(',') : raw;
+}
+
 export async function startHttpServer(config: HttpConfig = resolveHttpConfig()): Promise<Server> {
+  if (config.authMode === 'gateway') lockGatewayMode();
   const toolset = getDefaultToolset();
 
   const httpServer = createHttpServer(async (req, res) => {
@@ -226,7 +237,12 @@ export async function startHttpServer(config: HttpConfig = resolveHttpConfig()):
       // Must stay stateless (no session id, JSON responses): the tool call has
       // to finish inside this request's credential context. A stateful/SSE
       // transport could serve later messages under a stale tenant context.
-      const server = createServer(toolset);
+      const requested = tierHeader(req);
+      const tiers = narrowTiers(toolset.tiers, requested);
+      if (requested !== undefined && tiers.size < toolset.tiers.size) {
+        logger.debug('Tool tiers narrowed by header', { configured: [...toolset.tiers], effective: [...tiers] });
+      }
+      const server = createServer(toolsetForTiers(tiers));
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on('close', () => {
         void transport.close();
