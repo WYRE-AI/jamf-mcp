@@ -117,7 +117,7 @@ export function normalizeBaseUrl(raw: string | undefined, options: BaseUrlOption
   if (url.search || url.hash || value.includes('?') || value.includes('#')) {
     throw new UnsafeBaseUrlError('Jamf Pro base URL must not contain a query string or fragment.');
   }
-  if (!SAFE_PATH.test(url.pathname) || /\/\.\.?(\/|$)/.test(url.pathname)) {
+  if (!SAFE_PATH.test(url.pathname) || /(\/|\\|%2f|%5c)(\.|%2e){1,2}(\/|\\|%2f|%5c|$)/i.test(value)) {
     throw new UnsafeBaseUrlError('Jamf Pro base URL has an unsupported path.');
   }
 
