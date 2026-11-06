@@ -1,6 +1,7 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { MissingCredentialsError, resolveCredentials } from '../client.js';
-import { maxResponseChars, parseToolTiers, type ToolTier } from '../config.js';
+import { ALL_TIERS, maxResponseChars, parseToolTiers, type ToolTier } from '../config.js';
+import { runWithAbortSignal } from '../egress.js';
 import { renderSafe } from '../redact.js';
 import {
   ArgumentError,
@@ -40,7 +41,7 @@ export const ALL_TOOL_DEFS: readonly ToolDef[] = [
 export interface Toolset {
   tiers: ReadonlySet<ToolTier>;
   tools: Tool[];
-  dispatch: (name: string, args: unknown) => Promise<CallToolResult>;
+  dispatch: (name: string, args: unknown, signal?: AbortSignal) => Promise<CallToolResult>;
 }
 
 function errorResult(message: string): CallToolResult {
@@ -81,15 +82,16 @@ export function buildToolset(tiers: ReadonlySet<ToolTier>): Toolset {
   const byName = new Map(enabled.map((d) => [d.tool.name, d]));
   const tools = enabled.map((d) => d.tool);
 
-  async function dispatch(name: string, rawArgs: unknown): Promise<CallToolResult> {
+  async function dispatch(name: string, rawArgs: unknown, signal?: AbortSignal): Promise<CallToolResult> {
     const def = byName.get(name);
-    if (!def) return errorResult(`Unknown tool: ${name}`);
+    if (!def || !tiers.has(def.tier)) return errorResult(`Unknown tool: ${name}`);
 
     const started = Date.now();
     let creds: JamfCredentials | undefined;
     try {
       creds = resolveCredentials();
-      const value = await def.handler(pickDeclaredArgs(def.tool, rawArgs), creds);
+      const resolved = creds;
+      const value = await runWithAbortSignal(signal, () => def.handler(pickDeclaredArgs(def.tool, rawArgs), resolved));
       logger.info('Tool call succeeded', { tool: name, tier: def.tier, ms: Date.now() - started });
       return { content: [{ type: 'text', text: renderSafe(value, maxResponseChars(), [creds.clientSecret]) }] };
     } catch (err) {
@@ -111,9 +113,34 @@ export function buildToolset(tiers: ReadonlySet<ToolTier>): Toolset {
 }
 
 let defaultToolset: Toolset | undefined;
+const toolsetCache = new Map<string, Toolset>();
 
 /** Toolset for this process, from JAMF_TOOL_TIERS. Built once so tools/list is stable. */
 export function getDefaultToolset(): Toolset {
   defaultToolset ??= buildToolset(parseToolTiers(process.env.JAMF_TOOL_TIERS));
   return defaultToolset;
+}
+
+/**
+ * Toolset for a per-request tier set (already narrowed against the default
+ * toolset's tiers by the caller). Tiers outside the process configuration are
+ * dropped here as well, so this can never widen the surface.
+ */
+export function toolsetForTiers(requested: ReadonlySet<ToolTier>): Toolset {
+  const base = getDefaultToolset();
+  const tiers = ALL_TIERS.filter((t) => base.tiers.has(t) && requested.has(t));
+  if (tiers.length === base.tiers.size) return base;
+  const key = tiers.join(',');
+  let toolset = toolsetCache.get(key);
+  if (!toolset) {
+    toolset = buildToolset(new Set(tiers));
+    toolsetCache.set(key, toolset);
+  }
+  return toolset;
+}
+
+/** Test-only. */
+export function resetToolsets(): void {
+  defaultToolset = undefined;
+  toolsetCache.clear();
 }

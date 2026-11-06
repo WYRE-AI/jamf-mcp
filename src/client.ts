@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { getAccessToken, invalidateToken } from './auth.js';
 import { normalizeBaseUrl } from './base-url.js';
-import { allowPrivateBaseUrl, isGatewayMode, requestTimeoutMs } from './config.js';
+import { allowPrivateBaseUrl, isGatewayMode, maxUpstreamBytes } from './config.js';
+import { outboundFetch, outboundSignal, readBoundedText } from './egress.js';
 import { redactText, truncate } from './redact.js';
 import {
   ArgumentError,
@@ -10,6 +11,7 @@ import {
   JamfNotFoundError,
   JamfPermissionError,
   JamfRateLimitError,
+  UnsafeBaseUrlError,
 } from './types.js';
 import type { JamfCredentials } from './types.js';
 import { assertSafePathSegment } from './validate.js';
@@ -109,25 +111,27 @@ async function send(creds: JamfCredentials, req: JamfRequest, token: string): Pr
     body = req.xml;
   }
   try {
-    return await fetch(buildUrl(creds, req), {
-      method: req.method ?? 'GET',
-      headers,
-      body,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(requestTimeoutMs()),
-    });
+    return await outboundFetch(buildUrl(creds, req), { method: req.method ?? 'GET', headers, body, signal: outboundSignal() });
   } catch (err) {
+    if (err instanceof UnsafeBaseUrlError || err instanceof JamfApiError) throw err;
     const name = (err as Error).name;
-    throw new JamfApiError(
-      name === 'TimeoutError' ? `Jamf Pro did not respond in time (${req.method ?? 'GET'} ${req.path}).` : `Could not reach Jamf Pro (${name}).`
-    );
+    const where = `${req.method ?? 'GET'} ${req.path}`;
+    if (name === 'TimeoutError') throw new JamfApiError(`Jamf Pro did not respond in time (${where}).`);
+    if (name === 'AbortError') throw new JamfApiError(`Request cancelled by the client (${where}).`);
+    throw new JamfApiError(`Could not reach Jamf Pro (${name}).`);
   }
 }
 
+const ERROR_BODY_MAX_BYTES = 64 * 1024;
+
 async function errorDetail(res: Response, creds: JamfCredentials, token: string): Promise<string> {
-  const text = await res.text().catch(() => '');
+  const text = await readBoundedText(res, ERROR_BODY_MAX_BYTES, 'an error response').catch(() => '');
   if (!text) return '';
   return ` ${truncate(redactText(text, [creds.clientSecret, token]), 1500)}`;
+}
+
+async function discard(res: Response): Promise<void> {
+  await res.body?.cancel().catch(() => undefined);
 }
 
 /** Sends one request. Retries exactly once with a fresh token on 401. Returns parsed JSON, raw text for non-JSON bodies, or null for empty bodies. */
@@ -144,9 +148,11 @@ export async function jamfRequest(creds: JamfCredentials, req: JamfRequest): Pro
 
   const where = `${req.method ?? 'GET'} ${req.path}`;
   if (res.status >= 300 && res.status < 400) {
+    await discard(res);
     throw new JamfApiError(`Jamf Pro redirected ${where} (HTTP ${res.status}); refusing to follow.`, res.status);
   }
   if (res.status === 401) {
+    await discard(res);
     invalidateToken(creds);
     throw new JamfAuthError(`Jamf Pro rejected the access token for ${where} (HTTP 401) after one retry.`);
   }
@@ -156,9 +162,11 @@ export async function jamfRequest(creds: JamfCredentials, req: JamfRequest): Pro
     );
   }
   if (res.status === 404) {
+    await discard(res);
     throw new JamfNotFoundError(`Jamf Pro returned 404 for ${where}: object not found.`);
   }
   if (res.status === 429) {
+    await discard(res);
     const n = Number.parseInt(res.headers.get('retry-after') ?? '', 10);
     throw new JamfRateLimitError(`Jamf Pro rate-limited ${where} (HTTP 429).`, Number.isFinite(n) ? n : undefined);
   }
@@ -166,7 +174,7 @@ export async function jamfRequest(creds: JamfCredentials, req: JamfRequest): Pro
     throw new JamfApiError(`Jamf Pro ${where} failed (HTTP ${res.status}).${await errorDetail(res, creds, token)}`, res.status);
   }
 
-  const text = await res.text();
+  const text = await readBoundedText(res, maxUpstreamBytes(), where);
   if (!text) return null;
   const type = res.headers.get('content-type') ?? '';
   if (type.includes('json')) {

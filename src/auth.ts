@@ -5,8 +5,9 @@
  * credential set and refreshed shortly before expiry.
  */
 import { createHmac, randomBytes } from 'node:crypto';
-import { requestTimeoutMs, tokenCacheMax } from './config.js';
-import { JamfApiError, JamfAuthError, JamfRateLimitError } from './types.js';
+import { tokenCacheMax } from './config.js';
+import { outboundFetch, outboundSignal, readBoundedText } from './egress.js';
+import { JamfApiError, JamfAuthError, JamfRateLimitError, UnsafeBaseUrlError } from './types.js';
 import type { JamfCredentials } from './types.js';
 import { logger } from './utils/logger.js';
 
@@ -22,6 +23,8 @@ interface CachedToken {
  * cached token; hashing means no raw credential sits in the Map's keys.
  */
 const CACHE_KEY_SECRET = randomBytes(32);
+
+const TOKEN_RESPONSE_MAX_BYTES = 64 * 1024;
 
 const tokenCache = new Map<string, CachedToken>();
 const inflight = new Map<string, Promise<CachedToken>>();
@@ -73,17 +76,19 @@ async function fetchToken(creds: JamfCredentials): Promise<CachedToken> {
 
   let res: Response;
   try {
-    res = await fetch(`${creds.baseUrl}/api/oauth/token`, {
+    // The exchange is shared by concurrent callers, so one caller cancelling must not abort it for the rest.
+    res = await outboundFetch(`${creds.baseUrl}/api/oauth/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
-      body,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(requestTimeoutMs()),
+      body: body.toString(),
+      signal: outboundSignal({ ignoreCaller: true }),
     });
   } catch (err) {
+    if (err instanceof UnsafeBaseUrlError || err instanceof JamfApiError) throw err;
     throw new JamfApiError(`Could not reach Jamf Pro for token exchange: ${(err as Error).name}.`);
   }
 
+  if (!res.ok) await res.body?.cancel().catch(() => undefined);
   if (res.status >= 300 && res.status < 400) {
     throw new JamfApiError(`Jamf Pro token endpoint redirected (HTTP ${res.status}); refusing to follow. Check the base URL.`, res.status);
   }
@@ -100,8 +105,9 @@ async function fetchToken(creds: JamfCredentials): Promise<CachedToken> {
   }
 
   let data: { access_token?: unknown; expires_in?: unknown };
+  const text = await readBoundedText(res, TOKEN_RESPONSE_MAX_BYTES, 'the token request');
   try {
-    data = (await res.json()) as typeof data;
+    data = JSON.parse(text) as typeof data;
   } catch {
     throw new JamfApiError('Jamf Pro token response was not JSON. Check the base URL points at Jamf Pro.');
   }

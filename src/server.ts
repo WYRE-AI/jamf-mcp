@@ -7,8 +7,8 @@ export function createServer(toolset: Toolset = getDefaultToolset()): Server {
   const server = new Server({ name: 'jamf-mcp', version: VERSION }, { capabilities: { tools: {}, logging: {} } });
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolset.tools }));
-  server.setRequestHandler(CallToolRequestSchema, async (request) =>
-    toolset.dispatch(request.params.name, request.params.arguments ?? {})
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra) =>
+    toolset.dispatch(request.params.name, request.params.arguments ?? {}, extra.signal)
   );
 
   return server;

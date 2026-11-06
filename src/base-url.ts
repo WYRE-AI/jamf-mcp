@@ -1,4 +1,5 @@
 import { isIP } from 'node:net';
+import { isBlockedAddress } from './ip-policy.js';
 import { UnsafeBaseUrlError } from './types.js';
 
 /**
@@ -35,47 +36,9 @@ function isPlaceholderHost(host: string): boolean {
   return EXAMPLE_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
 }
 
-function ipv4ToInt(ip: string): number {
-  return ip.split('.').reduce((acc, octet) => (acc << 8) + Number(octet), 0) >>> 0;
-}
-
-const PRIVATE_V4: Array<[string, number]> = [
-  ['0.0.0.0', 8],
-  ['10.0.0.0', 8],
-  ['100.64.0.0', 10],
-  ['127.0.0.0', 8],
-  ['169.254.0.0', 16],
-  ['172.16.0.0', 12],
-  ['192.0.0.0', 24],
-  ['192.168.0.0', 16],
-  ['198.18.0.0', 15],
-  ['224.0.0.0', 4],
-  ['240.0.0.0', 4],
-];
-
-function isPrivateIpv4(ip: string): boolean {
-  const value = ipv4ToInt(ip);
-  return PRIVATE_V4.some(([base, bits]) => {
-    const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
-    return (value & mask) === (ipv4ToInt(base) & mask);
-  });
-}
-
-function isPrivateIpv6(ip: string): boolean {
-  const v = ip.toLowerCase();
-  if (v === '::' || v === '::1') return true;
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(v);
-  if (mapped) return isPrivateIpv4(mapped[1]);
-  if (/^::ffff:/.test(v)) return true;
-  return /^(fc|fd|fe8|fe9|fea|feb|ff)/.test(v);
-}
-
 function isPrivateHost(host: string): boolean {
   if (host === 'localhost' || RESERVED_SUFFIXES.some((s) => host.endsWith(s))) return true;
-  const kind = isIP(host);
-  if (kind === 4) return isPrivateIpv4(host);
-  if (kind === 6) return isPrivateIpv6(host);
-  return false;
+  return isIP(host) !== 0 && isBlockedAddress(host);
 }
 
 const SAFE_PATH = /^(\/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*\/?$/;
@@ -90,10 +53,9 @@ export interface BaseUrlOptions {
  * (origin + optional context path, no trailing slash). Throws
  * UnsafeBaseUrlError with a message that is safe to show the caller.
  *
- * Literal private/loopback/link-local addresses are refused, but DNS names
- * are not resolved here, so a public name that resolves to a private
- * address is not caught. Conduit's `rejectIfUnsafeBaseUrl` is the
- * primary SSRF control; this is defense in depth.
+ * Literal private/loopback/link-local addresses are refused here. DNS names
+ * are resolved and checked at connect time, on every outbound request, by
+ * `egress.ts`, which pins the socket to the validated address.
  */
 export function normalizeBaseUrl(raw: string | undefined, options: BaseUrlOptions = {}): string {
   const value = (raw ?? '').trim();
