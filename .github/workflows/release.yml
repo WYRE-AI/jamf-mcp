@@ -1,0 +1,25 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Thin caller for the canonical reusable release pipeline (build ->
+# semantic-release -> Docker -> MCP Registry -> security). On pull_request
+# only its unconditional verify job runs; publishing is push-to-main only.
+jobs:
+  release:
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      packages: write
+      id-token: write
+      security-events: write
+    uses: WYRE-AI/reusable-workflows/.github/workflows/mcp-server-release.yml@fbc1e9864c3c591f0d76c46b1de750489614fe0b
+    with:
+      server-name: jamf-mcp
+      image-name: ghcr.io/wyre-ai/jamf-mcp
+    secrets: inherit

@@ -1,0 +1,12 @@
+name: admin tools are not callable unless JAMF_TOOL_TIERS includes admin
+server:
+  command: node
+  args: [dist/index.js]
+assert:
+  tool: jamf_wipe_computer
+  args:
+    id: "1"
+    confirm: true
+  expect:
+    is_error: true
+timeout: 30s

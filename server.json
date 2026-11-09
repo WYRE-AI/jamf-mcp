@@ -1,0 +1,72 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.WYRE-AI/jamf-mcp",
+  "title": "Jamf Pro",
+  "description": "MCP server for Jamf Pro: Apple device inventory, user onboarding, patching, and encryption health.",
+  "repository": {
+    "url": "https://github.com/WYRE-AI/jamf-mcp",
+    "source": "github"
+  },
+  "version": "0.0.0",
+  "websiteUrl": "https://github.com/WYRE-AI/jamf-mcp",
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/wyre-ai/jamf-mcp:0.0.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "JAMF_BASE_URL",
+          "description": "Your Jamf Pro server, e.g. https://<your-org>.jamfcloud.com or an on-prem https URL.",
+          "isRequired": true,
+          "isSecret": false,
+          "format": "string"
+        },
+        {
+          "name": "JAMF_CLIENT_ID",
+          "description": "Jamf Pro API Client ID (Settings > System > API Roles and Clients).",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "JAMF_CLIENT_SECRET",
+          "description": "Jamf Pro API Client secret, exchanged for a short-lived OAuth token inside the server.",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "JAMF_TOOL_TIERS",
+          "description": "Comma-separated tool tiers: read, write, admin. Default read,write. admin (wipe/lock/delete/API roles) must be listed explicitly. The X-Conduit-Tool-Tiers request header can only narrow this set.",
+          "isRequired": false,
+          "default": "read,write",
+          "format": "string"
+        },
+        {
+          "name": "MCP_TRANSPORT",
+          "description": "Set to 'stdio' for local CLI use; the image defaults to 'http' for gateway hosting.",
+          "isRequired": false,
+          "default": "stdio",
+          "format": "string"
+        },
+        {
+          "name": "AUTH_MODE",
+          "description": "Credential source: 'env' reads JAMF_* locally; 'gateway' expects X-Jamf-* headers from the WYRE MCP Gateway.",
+          "isRequired": false,
+          "default": "env",
+          "format": "string"
+        },
+        {
+          "name": "LOG_LEVEL",
+          "description": "Log verbosity: debug, info, warn, error",
+          "isRequired": false,
+          "default": "info",
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}
