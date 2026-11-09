@@ -120,24 +120,91 @@ function redactJwts(text: string): string {
   return out.join('');
 }
 
-/**
- * Classic API XML elements whose content is a secret. The tag name is matched
- * by a bounded generic pattern and checked in code; the previous
- * `[a-z_]*password[a-z_0-9]*` tag pattern backtracked quadratically on
- * "<passwordpassword...".
- */
-const XML_ELEMENT = /<([a-z_0-9]{1,64})>[^<]*<\/\1>/gi;
+/** XML tag-name characters: [A-Za-z0-9_]. */
+function isTagChar(c: number): boolean {
+  return (c >= 0x61 && c <= 0x7a) || (c >= 0x41 && c <= 0x5a) || (c >= 0x30 && c <= 0x39) || c === 0x5f;
+}
 
 function isSecretTag(tag: string): boolean {
   const t = tag.toLowerCase();
   return t.includes('password') || t === 'passcode' || t === 'pin' || t === 'secret' || t === 'token';
 }
 
-const TEXT_PATTERNS: RegExp[] = [
-  // FileVault personal recovery key format (XXXX-XXXX-XXXX-XXXX-XXXX-XXXX).
-  /\b[A-Z0-9]{4}(?:-[A-Z0-9]{4}){5}\b/g,
-  /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi,
-];
+/**
+ * Redacts the content of Classic API XML elements that carry secrets:
+ * `<tag>content</tag>` where the tag names a secret (any length, any case),
+ * the content holds no "<", and the closing tag repeats the name.
+ *
+ * O(n), with no regex: the old `<([a-z_]*password[a-z_0-9]*)>` pattern
+ * backtracked quadratically on "<passwordpassword...", and capping the tag
+ * length to avoid that let long password tags through. Each "<" is visited
+ * once; a closing tag is compared only against the opening tag whose content
+ * ends at it, so the comparisons add up to at most the length of the tags.
+ */
+function redactXmlSecrets(text: string): string {
+  const out: string[] = [];
+  let copied = 0;
+  let i = text.indexOf('<');
+  while (i !== -1) {
+    let j = i + 1;
+    while (j < text.length && isTagChar(text.charCodeAt(j))) j++;
+    if (j === i + 1 || text.charCodeAt(j) !== 0x3e || !isSecretTag(text.slice(i + 1, j))) {
+      i = text.indexOf('<', j);
+      continue;
+    }
+    const close = text.indexOf('<', j + 1);
+    if (close === -1) break;
+    const nameEnd = close + 2 + (j - i - 1);
+    if (
+      text.charCodeAt(close + 1) === 0x2f &&
+      text.charCodeAt(nameEnd) === 0x3e &&
+      text.slice(close + 2, nameEnd).toLowerCase() === text.slice(i + 1, j).toLowerCase()
+    ) {
+      out.push(text.slice(copied, j + 1), REDACTED);
+      copied = close;
+    }
+    i = close;
+  }
+  out.push(text.slice(copied));
+  return out.join('');
+}
+
+/** "Bearer" plus one whitespace character: a fixed-length prefix, the rest is scanned. */
+const BEARER = /\bBearer\s/gi;
+const NON_SPACE = /\S/g;
+
+/** Bearer token characters: [A-Za-z0-9._~+/-]. */
+function isBearerChar(c: number): boolean {
+  return isTagChar(c) || c === DOT || c === 0x2d || c === 0x7e || c === 0x2b || c === 0x2f;
+}
+
+/**
+ * Redacts `Bearer <token>` (any case) through the token's trailing "=" padding.
+ * Only bounded patterns run as regexes; the whitespace, token and padding are
+ * scanned, so the pass is O(n) and cannot overflow the regex backtrack stack.
+ */
+function redactBearer(text: string): string {
+  const out: string[] = [];
+  let copied = 0;
+  BEARER.lastIndex = 0;
+  for (let m = BEARER.exec(text); m; m = BEARER.exec(text)) {
+    NON_SPACE.lastIndex = m.index + m[0].length;
+    let j = NON_SPACE.exec(text)?.index ?? text.length;
+    const valueStart = j;
+    while (j < text.length && isBearerChar(text.charCodeAt(j))) j++;
+    if (j > valueStart) {
+      while (text.charCodeAt(j) === 0x3d) j++;
+      out.push(text.slice(copied, m.index), REDACTED);
+      copied = j;
+    }
+    BEARER.lastIndex = j;
+  }
+  out.push(text.slice(copied));
+  return out.join('');
+}
+
+// FileVault personal recovery key format (XXXX-XXXX-XXXX-XXXX-XXXX-XXXX). Fixed length.
+const RECOVERY_KEY = /\b[A-Z0-9]{4}(?:-[A-Z0-9]{4}){5}\b/g;
 
 /** Pattern-based redaction plus exact removal of any secrets known for this request. */
 export function redactText(text: string, knownSecrets: readonly (string | undefined)[] = []): string {
@@ -145,8 +212,9 @@ export function redactText(text: string, knownSecrets: readonly (string | undefi
   for (const secret of knownSecrets) {
     if (secret && secret.length >= 4) out = out.split(secret).join(REDACTED);
   }
-  for (const pattern of TEXT_PATTERNS) out = out.replace(pattern, REDACTED);
-  out = out.replace(XML_ELEMENT, (match, tag: string) => (isSecretTag(tag) ? `<${tag}>${REDACTED}</${tag}>` : match));
+  out = out.replace(RECOVERY_KEY, REDACTED);
+  out = redactBearer(out);
+  out = redactXmlSecrets(out);
   return redactJwts(out);
 }
 
@@ -170,27 +238,37 @@ function pageKey(value: unknown): string | undefined {
  * stays valid JSON the model can page from. When even the first item does not
  * fit, returns the page with no items followed by that item as clearly marked
  * truncated text, never a bare empty page. Returns undefined when the page's
- * other fields alone do not fit.
+ * other fields alone do not fit, or when `text` no longer parses as the page.
  *
- * The other fields and each item are serialized and redacted once, up front;
- * the binary search only joins already-redacted strings. Redacting the pieces
- * separately matches redacting the whole text: they are joined by JSON
- * punctuation, which no redaction pattern crosses. The list is written last.
+ * `text` is the whole page, serialized and already redacted as one string, and
+ * the items are taken from it. Items are never redacted one by one: a secret
+ * can span items (an XML element opened in one item's field and closed in the
+ * next), and only the whole text shows it. Each candidate output is redacted
+ * again before it is measured, since re-serializing can change escaping. The
+ * list is written last.
  */
-function shrinkPage(page: Record<string, unknown>, key: string, maxChars: number, redact: (s: string) => string): string | undefined {
+function shrinkPage(text: string, key: string, maxChars: number, redact: (s: string) => string): string | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (pageKey(parsed) !== key) return undefined;
+  const page = parsed as Record<string, unknown>;
   const list = page[key] as unknown[];
   const total = list.length;
-  const fields = redact(JSON.stringify({ ...page, [key]: undefined })).slice(1, -1);
-  const items = list.map((v) => redact(JSON.stringify(v) ?? 'null'));
+  const fields = JSON.stringify({ ...page, [key]: undefined }).slice(1, -1);
+  const items = list.map((v) => JSON.stringify(v) ?? 'null');
   const build = (n: number, hint: string) => {
     const meta = JSON.stringify({ truncated: true, returned_items: n, total_items_in_page: total, truncation_hint: hint }).slice(1, -1);
-    return `{${fields ? `${fields},` : ''}${meta},${JSON.stringify(key)}:[${items.slice(0, n).join(',')}]}`;
+    return redact(`{${fields ? `${fields},` : ''}${meta},${JSON.stringify(key)}:[${items.slice(0, n).join(',')}]}`);
   };
   const fitHint = (n: number) =>
     `Only the first ${n} of ${total} items in this page fit in the response; the next page at the same pageSize would skip the rest. ` +
     `Repeat this request with pageSize (or limit) at most ${n}, or narrow it with filter or sections.`;
 
-  // Output length only grows with n, so binary-search the largest n that fits.
+  // Output length grows with n, so binary-search the largest n that fits; the result is checked either way.
   let lo = 0;
   let hi = total;
   while (lo < hi) {
@@ -207,14 +285,15 @@ function shrinkPage(page: Record<string, unknown>, key: string, maxChars: number
       'the start of that item follows as truncated text. Narrow the request with filter or sections, or fetch the item by id.'
   );
   const room = maxChars - head.length - 2;
-  return room > 0 ? `${head}\n\n${truncate(items[0], room)}` : undefined;
+  return room > 0 ? `${head}\n\n${truncate(redact(items[0]), room)}` : undefined;
 }
 
 /**
  * Serializes, redacts, then fits the cap. The single exit path for tool
- * output. Length is measured on the redacted text. An oversized list page is
- * shrunk structurally (compact JSON, other top-level fields kept); anything
- * else is cut as text.
+ * output. The whole serialized value is redacted before anything is cut, and
+ * length is measured on the redacted text. An oversized list page is shrunk
+ * structurally (compact JSON, other top-level fields kept); anything else is
+ * cut as text.
  */
 export function renderSafe(value: unknown, maxChars: number, knownSecrets: readonly (string | undefined)[] = []): string {
   const redact = (text: string) => redactText(text, knownSecrets);
@@ -223,5 +302,5 @@ export function renderSafe(value: unknown, maxChars: number, knownSecrets: reado
   const text = redact(JSON.stringify(redacted, null, 2) ?? 'null');
   if (text.length <= maxChars) return text;
   const key = pageKey(redacted);
-  return (key && shrinkPage(redacted as Record<string, unknown>, key, maxChars, redact)) || truncate(text, maxChars);
+  return (key && shrinkPage(text, key, maxChars, redact)) || truncate(text, maxChars);
 }
