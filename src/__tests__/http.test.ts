@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import type { Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetTokenCache } from '../auth.js';
 import { resolveCredentials } from '../client.js';
@@ -173,6 +173,22 @@ describe('HTTP transport', () => {
     const res = await realFetch(`http://127.0.0.1:${port}/health`);
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ status: 'ok', mode: 'gateway' });
+  });
+
+  it('answers a malformed request target with 400 instead of an unhandled rejection', async () => {
+    const port = await listen();
+    // fetch() normalizes the target, so write the request line on a raw socket.
+    const response = await new Promise<string>((resolve) => {
+      const socket = connect(port, '127.0.0.1', () => {
+        socket.write('GET //h:99999/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');
+      });
+      let data = '';
+      socket.setEncoding('utf8');
+      socket.setTimeout(2_000, () => socket.destroy());
+      socket.on('data', (chunk) => (data += chunk));
+      socket.on('close', () => resolve(data));
+    });
+    expect(response).toMatch(/^HTTP\/1\.1 400 /);
   });
 
   it('rejects /mcp without a valid S2S header', async () => {
