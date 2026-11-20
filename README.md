@@ -9,7 +9,7 @@ This server manages devices. For Jamf developer documentation, Conduit's separat
 | MSP job | Tools |
 | --- | --- |
 | `onboard_user` | `jamf_search_users`, `jamf_create_user`, `jamf_update_user`, `jamf_assign_computer`, `jamf_assign_mobile_device`, `jamf_add_computers_to_static_group`, `jamf_list_computer_prestages`, `jamf_add_serials_to_computer_prestage`, `jamf_list_buildings` / `departments` / `sites` |
-| `patch_device` | `jamf_list_policies`, `jamf_get_policy`, `jamf_list_patch_titles`, `jamf_get_patch_report`, `jamf_list_available_os_updates`, `jamf_list_software_update_plans`, `jamf_schedule_os_update`, `jamf_create_smart_computer_group`, `jamf_redeploy_management_framework`, `jamf_update_mobile_device_inventory` |
+| `patch_device` | `jamf_list_policies`, `jamf_get_policy`, `jamf_list_patch_titles`, `jamf_get_patch_report`, `jamf_list_available_os_updates`, `jamf_list_software_update_plans`, `jamf_list_patch_policies`, `jamf_schedule_os_update`, `jamf_create_smart_computer_group`, `jamf_redeploy_management_framework`, `jamf_update_mobile_device_inventory` |
 | `backup_check` | `jamf_backup_check` |
 
 **About `backup_check`:** Jamf Pro is not a backup or BCDR product, and this server does not pretend it is. `jamf_backup_check` reports the Jamf-native data-protection signals an MSP can use as a proxy:
@@ -25,7 +25,7 @@ Tools are grouped into three tiers. `JAMF_TOOL_TIERS` (comma-separated) selects 
 
 | Tier | Count | Default | Contents |
 | --- | --- | --- | --- |
-| `read` | 21 | on | Inventory search/get, users, policies, patch titles and reports, OS update availability and plans, groups, PreStages, buildings/departments/sites, `jamf_backup_check` |
+| `read` | 22 | on | Inventory search/get, users, policies, patch titles and reports, patch policy rollout counters, OS update availability and plans, groups, PreStages, buildings/departments/sites, `jamf_backup_check` |
 | `write` | 11 | on | Create/update user, assign computer or mobile device, static group add/remove, create smart group, PreStage scoping, redeploy management framework, mobile UpdateInventory, schedule OS update |
 | `admin` | 13 | **off** | Prepare a Mac lock (operator hand-off, sends nothing); lock mobile devices; wipe and unmanage computers and mobile devices; delete computer, user, or computer group; list/create/delete API roles; list API clients |
 
@@ -50,7 +50,7 @@ The server uses a Jamf Pro **API Client** with the OAuth 2.0 `client_credentials
 
 | Tier | Jamf Pro privileges |
 | --- | --- |
-| read | Read Computers, Read Mobile Devices, Read User, Read Policies, Read Patch Management Software Titles, Read Managed Software Updates, Read Smart Computer Groups, Read Static Computer Groups, Read Smart Mobile Device Groups, Read Static Mobile Device Groups, Read Computer PreStage Enrollments, Read Mobile Device PreStage Enrollments, Read Buildings, Read Departments, Read Sites |
+| read | Read Computers, Read Mobile Devices, Read User, Read Policies, Read Patch Management Software Titles, Read Patch Policies, Read Managed Software Updates, Read Smart Computer Groups, Read Static Computer Groups, Read Smart Mobile Device Groups, Read Static Mobile Device Groups, Read Computer PreStage Enrollments, Read Mobile Device PreStage Enrollments, Read Buildings, Read Departments, Read Sites |
 | write | Create User, Update User, Update Computers, Update Mobile Devices, Update Static Computer Groups, Create Smart Computer Groups, Update Computer PreStage Enrollments, Create Managed Software Updates, Send Computer Remote Command to Download and Install OS X Update, Send Mobile Device Remote Command to Download and Install iOS Update, Send Computer Remote Command to Install Package, Read Computer Check-In, Send Inventory Requests to Mobile Devices |
 | admin | Send Computer Remote Lock Command, Send Computer Remote Wipe Command, Send Computer Unmanage Command, Send Mobile Device Remote Lock Command, Send Mobile Device Remote Wipe Command, Unmanage Mobile Devices, View MDM command information in Jamf Pro API, Delete Computers, Delete User, Delete Static Computer Groups, Delete Smart Computer Groups, Read API Roles, Create API Roles, Delete API Roles, Read API Integrations |
 

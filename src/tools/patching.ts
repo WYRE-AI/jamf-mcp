@@ -79,6 +79,22 @@ const getPatchReport: ToolDef = {
     }),
 };
 
+const listPatchPolicies: ToolDef = {
+  tier: 'read',
+  tool: {
+    name: 'jamf_list_patch_policies',
+    description:
+      'List Jamf Pro patch policies with their rollout counters (pending, completed, deferred, failed) per policy. Use it to check whether a patch rollout reached its devices; failed or pending counts point at the machines to chase with jamf_get_patch_report. Filter e.g. failed>0.',
+    inputSchema: { type: 'object', properties: { ...FILTER_PROP, ...PAGING_PROPS, ...SORT_PROP } },
+    annotations: READ_ONLY,
+  },
+  handler: async (args, creds) =>
+    jamfRequest(creds, {
+      path: '/api/v2/patch-policies',
+      query: { ...pagingQuery(args), sort: sortList(args), filter: optionalString(args, 'filter', { max: 2000 }) },
+    }),
+};
+
 const listAvailableOsUpdates: ToolDef = {
   tier: 'read',
   tool: {
@@ -183,5 +199,6 @@ export const PATCHING_TOOLS: ToolDef[] = [
   getPatchReport,
   listAvailableOsUpdates,
   listUpdatePlans,
+  listPatchPolicies,
   scheduleOsUpdate,
 ];

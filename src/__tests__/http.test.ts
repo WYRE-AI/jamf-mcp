@@ -253,7 +253,7 @@ describe('HTTP transport', () => {
     const list = await post(port, listTools, headers);
     expect(list.status).toBe(200);
     const tools = ((await list.json()) as { result: { tools: Array<{ name: string }> } }).result.tools;
-    expect(tools.length).toBe(32);
+    expect(tools.length).toBe(33);
 
     const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
     const res = await post(port, callSites, headers);
@@ -297,9 +297,9 @@ describe('HTTP transport', () => {
       resetToolsets();
       const jamfCalls = stubJamfOnly([]);
       const port = await listen();
-      expect(await listWith(port, {})).toHaveLength(32);
+      expect(await listWith(port, {})).toHaveLength(33);
       const readOnly = await listWith(port, { 'x-conduit-tool-tiers': 'read' });
-      expect(readOnly).toHaveLength(21);
+      expect(readOnly).toHaveLength(22);
       expect(readOnly).not.toContain('jamf_assign_computer');
       const denied = await callWith(port, 'jamf_redeploy_management_framework', { 'x-conduit-tool-tiers': 'read' });
       expect(denied.isError).toBe(true);
@@ -314,7 +314,7 @@ describe('HTTP transport', () => {
       const port = await listen();
       for (const header of ['read,write,admin', 'admin', 'write', 'READ, ADMIN', 'read,admin,root']) {
         const names = await listWith(port, { 'x-conduit-tool-tiers': header });
-        expect(names.length, header).toBeLessThanOrEqual(21);
+        expect(names.length, header).toBeLessThanOrEqual(22);
         expect(names.some((n) => /wipe|delete|assign/.test(n)), header).toBe(false);
       }
       const denied = await callWith(port, 'jamf_wipe_computer', { 'x-conduit-tool-tiers': 'read,write,admin' });
@@ -328,8 +328,8 @@ describe('HTTP transport', () => {
       resetToolsets();
       const jamfCalls = stubJamfOnly([]);
       const port = await listen();
-      expect(await listWith(port, {})).toHaveLength(45);
-      expect(await listWith(port, { 'x-conduit-tool-tiers': 'read,write' })).toHaveLength(32);
+      expect(await listWith(port, {})).toHaveLength(46);
+      expect(await listWith(port, { 'x-conduit-tool-tiers': 'read,write' })).toHaveLength(33);
       const denied = await callWith(port, 'jamf_delete_computer', { 'x-conduit-tool-tiers': 'read,write' });
       expect(denied.isError).toBe(true);
       expect(jamfCalls).toEqual([]);

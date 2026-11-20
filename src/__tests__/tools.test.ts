@@ -37,6 +37,21 @@ describe('read tools', () => {
     expect(q.get('sort')).toBe('general.name:asc');
   });
 
+  it('jamf_list_patch_policies reads rollout counters with paging, sort and filter', async () => {
+    const jamf = mockJamf([
+      route('GET', '/api/v2/patch-policies', () =>
+        jsonResponse({ totalCount: 1, results: [{ id: '1', policyName: 'Chrome', pending: 2, completed: 8, deferred: 0, failed: 1 }] })
+      ),
+    ]);
+    const { res, json } = await call('jamf_list_patch_policies', { filter: 'failed>0', pageSize: 25, sort: ['id:asc'] });
+    expect(res.isError).toBeFalsy();
+    expect(json().results[0].failed).toBe(1);
+    const q = jamf.apiCalls()[0].url.searchParams;
+    expect(q.get('filter')).toBe('failed>0');
+    expect(q.get('page-size')).toBe('25');
+    expect(q.get('sort')).toBe('id:asc');
+  });
+
   it('rejects out-of-range pageSize and unknown sections before calling Jamf', async () => {
     const jamf = mockJamf();
     expect((await call('jamf_search_computers', { pageSize: 5000 })).res.isError).toBe(true);
