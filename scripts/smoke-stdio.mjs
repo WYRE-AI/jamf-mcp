@@ -46,7 +46,7 @@ try {
   await client.connect(transport);
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name);
-  if (tools.length !== 32) fail(`expected 32 default tools, got ${tools.length}`);
+  if (tools.length !== 33) fail(`expected 33 default tools, got ${tools.length}`);
   if (names.some((n) => /wipe|delete|unmanage|lock_|api_role/.test(n))) fail('admin tools are exposed by default');
   if (!names.includes('jamf_backup_check')) fail('jamf_backup_check missing');
 

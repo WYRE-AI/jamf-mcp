@@ -23,25 +23,25 @@ function useEnvCreds() {
 
 describe('tool tiers', () => {
   it('pins the tier counts', () => {
-    expect({ read: count('read'), write: count('write'), admin: count('admin') }).toEqual({ read: 21, write: 11, admin: 13 });
+    expect({ read: count('read'), write: count('write'), admin: count('admin') }).toEqual({ read: 22, write: 11, admin: 13 });
   });
 
   it('defaults to read+write and never enables admin implicitly', () => {
     expect([...parseToolTiers(undefined)].sort()).toEqual([...DEFAULT_TIERS].sort());
     expect([...parseToolTiers('  ')].sort()).toEqual([...DEFAULT_TIERS].sort());
     const names = buildToolset(parseToolTiers(undefined)).tools.map((t) => t.name);
-    expect(names).toHaveLength(32);
+    expect(names).toHaveLength(33);
     expect(names).not.toContain('jamf_wipe_computer');
   });
 
   it('read-only deployments expose only read tools', () => {
     const ts = buildToolset(parseToolTiers('read'));
-    expect(ts.tools).toHaveLength(21);
+    expect(ts.tools).toHaveLength(22);
     expect(ts.tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
   });
 
   it('admin appears only when named', () => {
-    expect(buildToolset(parseToolTiers('read,write,admin')).tools).toHaveLength(45);
+    expect(buildToolset(parseToolTiers('read,write,admin')).tools).toHaveLength(46);
   });
 
   it('rejects unknown tier names', () => {
