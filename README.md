@@ -154,4 +154,4 @@ The tool surface was informed by [Jamf-Concepts/mcp-hub](https://github.com/Jamf
 
 ## License
 
-[MIT](LICENSE)
+[Apache-2.0](LICENSE)
